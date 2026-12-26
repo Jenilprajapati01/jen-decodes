@@ -1,0 +1,34 @@
+[
+  {
+    "title": "What is jen.decodes?",
+    "body": "jen.decodes is a local voice and text AI assistant that helps you explore a library of preloaded PDFs. Ask about LLMs, retrieval-augmented generation, AI agents, governance, or the app itself. PDF answers cite the filename and page, and app answers can cite a section of this guide. If the library does not cover a question, try an example in Questions or index a PDF on that topic."
+  },
+  {
+    "title": "How to use chat",
+    "body": "Type a question and press Enter or select Send. Use Shift+Enter for a new line. Questions has 50 searchable sample prompts, and Documents lists the PDFs. New chat starts a fresh session and keeps the previous transcript in History. Open History to revisit a saved chat. Clear conversation removes the current transcript and clears its session memory."
+  },
+  {
+    "title": "How to use voice",
+    "body": "Select Start voice, grant microphone access, and wait for Listening. Speak in English and pause to let the app recognize the end of your turn. The transcript and cited answer appear in chat, and the assistant speaks the reply. You can speak again to interrupt playback. Select End voice to stop the session and release the microphone."
+  },
+  {
+    "title": "Frontend and backend",
+    "body": "The frontend uses React with JavaScript, Vite for development and production builds, Tailwind CSS and custom CSS for styling, Lucide for icons, and the LiveKit JavaScript client for browser audio. The backend uses Python 3.11, FastAPI for the HTTP API, Uvicorn to serve it, and LangChain to connect document retrieval and Groq answer generation."
+  },
+  {
+    "title": "How retrieval and answers work",
+    "body": "PyPDF extracts PDF text and keeps page numbers. LangChain splits it into chunks, then the all-MiniLM-L6-v2 sentence-transformer model creates embeddings on the CPU. The app stores vectors in a local ChromaDB database. For each question, it retrieves relevant excerpts and asks Groq to generate a response. The default chat model is openai/gpt-oss-20b, and the configured model can be changed. This app guide is indexed in the same database."
+  },
+  {
+    "title": "Voice technologies",
+    "body": "The browser sends microphone audio to a local LiveKit room. LiveKit Agents runs the voice worker. Silero VAD detects speech and pauses, and Groq Whisper large-v3-turbo converts speech into text. The voice worker sends the transcript to the same FastAPI chat endpoint used by text chat. Piper synthesizes the answer locally and LiveKit sends the audio back to the browser."
+  },
+  {
+    "title": "Memory, privacy, and limits",
+    "body": "Chat history is saved in your browser and survives reloading. Text and voice share the last five exchanges in backend memory while the server is running. The PDFs and Chroma index are local. The app sends selected excerpts and questions to Groq for chat and voice turns to Groq for transcription. Chat and transcription have separate quotas. Scanned PDFs without extractable text require text extraction before indexing."
+  },
+  {
+    "title": "Running the app locally",
+    "body": "The app runs from the React frontend at http://127.0.0.1:5173, with FastAPI on port 8000. Voice also needs the local LiveKit server, the Python voice worker, and the Piper English voice files. Set a Groq Free plan key in backend/.env and follow the project README for setup commands. If you change the PDFs or this guide, stop FastAPI, run backend/ingest.py in the project’s Python environment, and restart FastAPI."
+  }
+]

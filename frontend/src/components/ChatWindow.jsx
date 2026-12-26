@@ -1,7 +1,12 @@
 import { useEffect, useRef } from 'react'
-import { AudioLines, FileText, Mic } from 'lucide-react'
+import { ArrowUpRight, AudioLines, BookOpen, FileText, Mic, Quote } from 'lucide-react'
 
-export default function ChatWindow({ messages, busy, voiceState }) {
+const prompts = [
+  { title: 'Find the main themes', question: 'What are the main themes in these documents?', icon: BookOpen },
+  { title: 'Explain agentic AI', question: 'What is agentic AI, and how do the documents define it?', icon: Quote },
+]
+
+export default function ChatWindow({ messages, busy, voiceState, onPrompt, promptsEnabled }) {
   const end = useRef(null)
   const waiting = busy || voiceState === 'Thinking'
   useEffect(() => {
@@ -10,11 +15,22 @@ export default function ChatWindow({ messages, busy, voiceState }) {
 
   if (!messages.length && !waiting) {
     return (
-      <div className="welcome">
-        <span className="welcome-icon"><AudioLines size={30} /></span>
-        <h1>Ask your documents</h1>
-        <p>Type a question or start a voice conversation. Answers include references to the pages used.</p>
-      </div>
+      <section className="welcome" aria-labelledby="welcome-title">
+        <div className="welcome-content">
+          <h1 id="welcome-title">jen.decodes</h1>
+          <p>Your AI buddy, day or night. Ask about your PDFs by text or voice.</p>
+          {promptsEnabled && (
+            <div className="prompt-list" aria-label="Suggested questions">
+              {prompts.map(({ title, question, icon: Icon }) => (
+                <button type="button" className="prompt" key={title} onClick={() => onPrompt(question)}>
+                  <Icon size={17} aria-hidden="true" /> <span>{title}</span>
+                  <ArrowUpRight size={15} className="prompt-arrow" aria-hidden="true" />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
     )
   }
 
@@ -24,16 +40,17 @@ export default function ChatWindow({ messages, busy, voiceState }) {
         {messages.map(({ id, role, text, sources, voice }) => (
           <article key={id} className={`message ${role}`} aria-label={role === 'user' ? 'You' : 'Assistant'}>
             {role === 'assistant' && <span className="assistant-icon"><AudioLines size={17} /></span>}
-            <div className="message-content">
+            <div className={`message-content${role === 'assistant' && id === messages.at(-1)?.id ? ' fresh-answer' : ''}`}>
               {role === 'user' && voice && <div className="voice-label"><Mic size={12} /> Voice transcript</div>}
-              <p>{text}</p>
-              {!!sources?.length && (
+              <p className="answer-text">{text}</p>
+              {!!sources?.length && <div className="source-list">
+                <span>Sources</span>
                 <ul className="sources" aria-label="Sources">
-                  {sources.map(({ filename, page }) => (
-                    <li key={`${filename}:${page}`}><FileText size={13} /> {filename} · p. {page}</li>
+                  {sources.map(({ filename, page, section }) => (
+                    <li key={`${filename}:${section ?? page}`}><FileText size={13} /> {filename} · {section ?? `p. ${page}`}</li>
                   ))}
                 </ul>
-              )}
+              </div>}
             </div>
           </article>
         ))}

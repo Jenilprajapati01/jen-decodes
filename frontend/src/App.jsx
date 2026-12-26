@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import { PanelLeft } from 'lucide-react'
+import { AudioLines, BookOpen, ChevronDown, FileText, History, Info, List, Plus, Trash2 } from 'lucide-react'
 import { createLocalAudioTrack, Room, RoomEvent, Track } from 'livekit-client'
 import { ask, getVoiceToken, listDocuments, resetSession } from './api'
+import About from './components/About'
+import ChatHistory from './components/ChatHistory'
 import ChatWindow from './components/ChatWindow'
 import MessageInput from './components/MessageInput'
-import Sidebar from './components/Sidebar'
+import QuestionLibrary from './components/QuestionLibrary'
 import VoiceControl from './components/VoiceControl'
+import { useChatHistory } from './chatHistory'
 
 function releaseVoice(run) {
   if (!run) return
@@ -29,21 +32,24 @@ function voiceError(error) {
 }
 
 export default function App() {
-  const [messages, setMessages] = useState([])
+  const { chats, activeId, session, storageError, select, addMessage, clear } = useChatHistory()
+  const messages = chats[activeId]?.messages ?? []
   const [documents, setDocuments] = useState([])
   const [documentStatus, setDocumentStatus] = useState({ loading: true })
-  const [menuOpen, setMenuOpen] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState([])
+  const busy = pending.includes(activeId)
   const [resetting, setResetting] = useState(false)
   const [revision, setRevision] = useState(0)
   const [error, setError] = useState('')
   const [voiceIssue, setVoiceIssue] = useState('')
   const [voice, setVoice] = useState({ state: 'Disconnected', active: false })
   const [audioBlocked, setAudioBlocked] = useState(false)
-  const session = useRef(crypto.randomUUID())
-  const textRequest = useRef(null)
+  const textRequests = useRef(new Map())
   const resetRequest = useRef(null)
   const live = useRef(null)
+  const questionDialog = useRef(null)
+  const aboutDialog = useRef(null)
+  const historyDialog = useRef(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -57,7 +63,7 @@ export default function App() {
       })
     return () => {
       controller.abort()
-      textRequest.current?.abort()
+      for (const request of textRequests.current.values()) request.abort()
       resetRequest.current?.abort()
       const run = live.current
       live.current = null
@@ -65,35 +71,31 @@ export default function App() {
     }
   }, [])
 
-  function addMessage(message) {
-    setMessages((previous) => previous.some(({ id }) => id === message.id)
-      ? previous
-      : [...previous, message])
+  function finishText(id, controller) {
+    if (textRequests.current.get(id) !== controller) return
+    textRequests.current.delete(id)
+    setPending((previous) => previous.filter((pendingId) => pendingId !== id))
   }
 
   function send(question) {
-    if (textRequest.current || resetRequest.current) return false
+    const id = session.current
+    if (textRequests.current.has(id) || resetRequest.current) return false
     const controller = new AbortController()
-    textRequest.current = controller
+    textRequests.current.set(id, controller)
     setError('')
-    setBusy(true)
-    addMessage({ id: crypto.randomUUID(), role: 'user', text: question })
+    setPending((previous) => [...previous, id])
+    addMessage(id, { id: crypto.randomUUID(), role: 'user', text: question })
 
-    ask(question, session.current, controller.signal)
+    ask(question, id, controller.signal)
       .then(({ answer, sources }) => {
-        if (textRequest.current === controller) {
-          addMessage({ id: crypto.randomUUID(), role: 'assistant', text: answer, sources })
+        if (textRequests.current.get(id) === controller) {
+          addMessage(id, { id: crypto.randomUUID(), role: 'assistant', text: answer, sources })
         }
       })
       .catch((failure) => {
-        if (!controller.signal.aborted) setError(failure.message)
+        if (!controller.signal.aborted && session.current === id) setError(failure.message)
       })
-      .finally(() => {
-        if (textRequest.current === controller) {
-          textRequest.current = null
-          setBusy(false)
-        }
-      })
+      .finally(() => finishText(id, controller))
     return true
   }
 
@@ -106,21 +108,30 @@ export default function App() {
     setVoiceIssue(issue)
   }
 
-  async function reset(newChat) {
+  function openChat(id) {
+    if (resetRequest.current || session.current === id) return
+    stopVoice()
+    setError('')
+    select(id)
+    setRevision((previous) => previous + 1)
+  }
+
+  async function clearChat() {
     if (resetRequest.current) return
+    const id = session.current
     const controller = new AbortController()
     resetRequest.current = controller
-    textRequest.current?.abort()
-    textRequest.current = null
-    setBusy(false)
+    const request = textRequests.current.get(id)
+    if (request) {
+      request.abort()
+      finishText(id, request)
+    }
     stopVoice()
     setResetting(true)
     setError('')
-    setMenuOpen(false)
     try {
-      await resetSession(session.current, controller.signal)
-      if (newChat) session.current = crypto.randomUUID()
-      setMessages([])
+      await resetSession(id, controller.signal)
+      clear(id)
       setRevision((previous) => previous + 1)
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure.message)
@@ -137,7 +148,7 @@ export default function App() {
       return
     }
     const room = new Room()
-    const run = { room, controller: new AbortController(), audioTracks: new Set() }
+    const run = { room, controller: new AbortController(), audioTracks: new Set(), chatId: session.current }
     live.current = run
     setVoiceIssue('')
     setVoice({ state: 'Connecting', active: true })
@@ -166,7 +177,7 @@ export default function App() {
         if (event.state === 'Thinking') setVoiceIssue('')
       }
       if (event.type === 'transcript' || event.type === 'answer') {
-        addMessage({
+        addMessage(run.chatId, {
           id: event.id, role: event.type === 'transcript' ? 'user' : 'assistant',
           text: event.text, sources: event.sources, voice: true,
         })
@@ -201,7 +212,7 @@ export default function App() {
     })
 
     try {
-      const { url, token } = await getVoiceToken(session.current, run.controller.signal)
+      const { url, token } = await getVoiceToken(run.chatId, run.controller.signal)
       if (!current()) return
       await room.connect(url, token, { maxRetries: 0, websocketTimeout: 8000, peerConnectionTimeout: 8000 })
       if (!current()) return
@@ -226,19 +237,62 @@ export default function App() {
 
   return (
     <div className="workspace">
-      {menuOpen && <button className="sidebar-overlay" aria-label="Close sidebar" onClick={() => setMenuOpen(false)} />}
-      <Sidebar documents={documents} loadError={documentStatus.error} loading={documentStatus.loading}
-        open={menuOpen} close={() => setMenuOpen(false)} reset={reset} resetting={resetting} />
-      <main className="main-panel">
+      <main className={`main-panel${!messages.length && !busy && voice.state !== 'Thinking' ? ' is-empty' : ''}`}>
         <header className="topbar">
-          <button type="button" className="icon-button mobile-menu" onClick={() => setMenuOpen(true)} aria-label="Open sidebar">
-            <PanelLeft size={20} />
-          </button>
-          <span>Conversation</span>
+          <div className="topbar-brand">
+            <span className="topbar-title"><AudioLines size={20} aria-hidden="true" /> jen.decodes</span>
+            <button type="button" className="workspace-button" aria-haspopup="dialog"
+              onClick={() => historyDialog.current.showModal()}><History size={16} aria-hidden="true" /> History</button>
+            <button type="button" className="workspace-button" aria-haspopup="dialog"
+              onClick={() => aboutDialog.current.showModal()}><Info size={16} aria-hidden="true" /> About</button>
+          </div>
+          <div className="workspace-actions">
+            <button type="button" className="workspace-button questions-action" aria-haspopup="dialog"
+              onClick={() => questionDialog.current.showModal()}><List size={16} aria-hidden="true" /> Questions</button>
+            <details className="library" onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
+            }} onKeyDown={(event) => {
+              if (event.key === 'Escape' && event.currentTarget.open) {
+                event.currentTarget.open = false
+                event.currentTarget.querySelector('summary').focus()
+              }
+            }}>
+              <summary className="workspace-button">
+                <BookOpen size={16} aria-hidden="true" /> Documents
+                {documents.length > 0 && <span className="library-count">{documents.length}</span>}
+                <ChevronDown size={14} className="library-chevron" aria-hidden="true" />
+              </summary>
+              <div className="library-panel">
+                <h2>Document library</h2>
+                {documentStatus.loading && <p>Loading documents…</p>}
+                {documentStatus.error && <p role="status">{documentStatus.error}</p>}
+                {!documentStatus.loading && !documentStatus.error && !documents.length && <p>No PDFs indexed yet.</p>}
+                <ul>
+                  {documents.map((doc) => (
+                    <li key={doc.filename}>
+                      <FileText size={17} aria-hidden="true" />
+                      <span><strong>{doc.filename}</strong>
+                        <small>{doc.status === 'indexed' ? `${doc.pages} text pages` : doc.status}</small>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </details>
+            <button type="button" className="workspace-button clear-action" aria-label="Clear conversation"
+              title="Clear conversation" onClick={clearChat} disabled={resetting}><Trash2 size={16} /></button>
+            <button type="button" className="workspace-button new-action"
+              onClick={() => openChat(crypto.randomUUID())} disabled={resetting}><Plus size={16} /> New chat</button>
+          </div>
         </header>
-        <ChatWindow messages={messages} busy={busy} voiceState={voice.state} />
+        <QuestionLibrary dialogRef={questionDialog} />
+        <About dialogRef={aboutDialog} />
+        <ChatHistory dialogRef={historyDialog} chats={chats} activeId={activeId} onSelect={openChat} blocked={resetting} />
+        <ChatWindow messages={messages} busy={busy} voiceState={voice.state}
+          onPrompt={send} promptsEnabled={!resetting && documents.some((doc) => doc.status === 'indexed')} />
         <div className="input-area">
           {error && <p className="error-message" role="alert">{error}</p>}
+          {storageError && <p className="error-message" role="status">{storageError}</p>}
           {voiceIssue && <p className="error-message" role="alert">{voiceIssue}</p>}
           <MessageInput blocked={busy || resetting} onSend={send} revision={revision} voice={
             <VoiceControl state={voice.state} active={voice.active} start={startVoice}

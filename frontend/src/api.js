@@ -23,6 +23,7 @@ async function request(path, body, signal) {
 }
 
 export const listDocuments = (signal) => request('/documents', null, signal)
+export const getAbout = (signal) => request('/about', null, signal)
 export const ask = (question, sessionId, signal) =>
   request('/chat', { question, session_id: sessionId }, signal)
 export const resetSession = (sessionId, signal) =>

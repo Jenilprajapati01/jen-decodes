@@ -9,10 +9,12 @@ from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pypdf import PdfReader
 
-from config import DATA_DIR, DB_DIR
+from config import BASE_DIR, DATA_DIR, DB_DIR
 
 INDEX_VERSION = "minilm-v1-800-120"
 MANIFEST = DB_DIR / "documents.json"
+APP_GUIDE_PATH = BASE_DIR / "app_guide.json"
+APP_GUIDE_NAME = "jen.decodes app guide"
 _store_lock = Lock()
 
 
@@ -66,6 +68,23 @@ def extract_pages(path, document_id):
     return pages, failures
 
 
+def read_app_guide():
+    return json.loads(APP_GUIDE_PATH.read_text(encoding="utf-8"))
+
+
+def extract_guide(document_id):
+    return [
+        Document(
+            page_content=f"{APP_GUIDE_NAME} - {section['title']}\n{section['body']}",
+            metadata={
+                "filename": APP_GUIDE_NAME, "section": section["title"],
+                "document_id": document_id,
+            },
+        )
+        for section in read_app_guide()
+    ], 0
+
+
 def ingest():
     if not DATA_DIR.is_dir():
         raise SystemExit(f"PDF directory not found: {DATA_DIR}")
@@ -74,29 +93,30 @@ def ingest():
     index = {}
     store = vector_store()
     splitter = RecursiveCharacterTextSplitter(chunk_size=800, chunk_overlap=120)
-    for path in sorted(DATA_DIR.iterdir()):
-        if not path.is_file() or path.suffix.lower() != ".pdf":
-            continue
+    pdfs = sorted(path for path in DATA_DIR.iterdir() if path.is_file() and path.suffix.lower() == ".pdf")
+    for path in [*pdfs, APP_GUIDE_PATH]:
+        guide = path == APP_GUIDE_PATH
+        name = APP_GUIDE_NAME if guide else path.name
         with path.open("rb") as file:
             digest = hashlib.file_digest(file, "sha256").hexdigest()
         document_id = hashlib.sha256(
             f"{INDEX_VERSION}:{path.name}:{digest}".encode()
         ).hexdigest()
-        entry = previous.get(path.name, {})
+        entry = previous.get(name, {})
         if entry.get("document_id") == document_id:
             entry = {**entry, "digest": digest}
-            index[path.name] = entry
+            index[name] = entry
             by_digest[digest] = entry
-            print(f"Unchanged: {path.name} ({entry['status']})", flush=True)
+            print(f"Unchanged: {name} ({entry['status']})", flush=True)
             continue
         cached = by_digest.get(digest)
         if cached:
-            index[path.name] = {**cached, "filename": path.name}
-            print(f"Reused: {path.name} (same contents as {cached['filename']})", flush=True)
+            index[name] = {**cached, "filename": name}
+            print(f"Reused: {name} (same contents as {cached['filename']})", flush=True)
             continue
-        print(f"Reading {path.name}", flush=True)
+        print(f"Reading {name}", flush=True)
         try:
-            pages, failures = extract_pages(path, document_id)
+            pages, failures = extract_guide(document_id) if guide else extract_pages(path, document_id)
         except Exception as exc:
             print(f"  Unreadable: {exc}", flush=True)
             pages, failures = [], 1
@@ -114,12 +134,13 @@ def ingest():
                 ids, documents = zip(*batch)
                 store.add_documents(list(documents), ids=list(ids))
         status = "indexed" if chunks else ("unreadable" if failures else "no extractable text")
-        index[path.name] = {
-            "filename": path.name, "document_id": document_id, "digest": digest, "status": status,
+        index[name] = {
+            "filename": name, "document_id": document_id, "digest": digest, "status": status,
             "pages": len(pages), "chunks": len(chunks), "unreadable_pages": failures,
         }
-        by_digest[digest] = index[path.name]
-        print(f"  {status}: {len(pages)} text pages, {len(chunks)} chunks", flush=True)
+        by_digest[digest] = index[name]
+        unit = "sections" if guide else "text pages"
+        print(f"  {status}: {len(pages)} {unit}, {len(chunks)} chunks", flush=True)
 
     temp = MANIFEST.with_suffix(".tmp")
     temp.write_text(json.dumps(index, indent=2), encoding="utf-8")

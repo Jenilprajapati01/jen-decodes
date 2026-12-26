@@ -3,6 +3,8 @@ import json
 import logging
 from contextlib import suppress
 from datetime import timedelta
+from math import ceil, isfinite
+from time import monotonic
 from uuid import uuid4
 
 import aiohttp
@@ -16,7 +18,7 @@ from config import (
     GROQ_API_KEY, LIVEKIT_API_KEY, LIVEKIT_API_SECRET, LIVEKIT_URL,
     VOICE_AGENT_NAME, voice_model_available,
 )
-from ingest import read_index
+from ingest import APP_GUIDE_NAME, read_app_guide, read_index
 from memory import reset
 from rag import ask_question
 
@@ -27,6 +29,7 @@ app.add_middleware(
     allow_methods=["GET", "POST"], allow_headers=["Content-Type"],
 )
 logger = logging.getLogger(__name__)
+groq_retry_at = 0.0
 
 
 class SessionRequest(BaseModel):
@@ -40,6 +43,20 @@ class ChatRequest(SessionRequest):
 def require_groq():
     if not GROQ_API_KEY:
         raise HTTPException(503, "Set GROQ_API_KEY in backend/.env and restart the backend.")
+
+
+def rate_limit_response():
+    seconds = ceil(groq_retry_at - monotonic())
+    detail = "Groq's chat rate limit was reached."
+    if seconds <= 0:
+        return HTTPException(429, f"{detail} Try again in a moment.")
+    if seconds < 60:
+        delay = f"{seconds} second{'s' if seconds != 1 else ''}"
+    else:
+        minutes = ceil(seconds / 60)
+        delay = f"{minutes} minute{'s' if minutes != 1 else ''}"
+    return HTTPException(429, f"{detail} Try again in {delay}.",
+                         headers={"Retry-After": str(seconds)})
 
 
 @app.get("/health")
@@ -57,15 +74,24 @@ def documents():
         "documents": [
             {key: value for key, value in entry.items() if key not in {"document_id", "digest"}}
             for entry in read_index().values()
+            if entry["filename"] != APP_GUIDE_NAME
         ]
     }
 
 
+@app.get("/about")
+def about():
+    return {"sections": read_app_guide()}
+
+
 @app.post("/chat")
 async def chat(body: ChatRequest, request: Request):
+    global groq_retry_at
     if not body.question.strip():
         raise HTTPException(422, "Enter a question.")
     require_groq()
+    if monotonic() < groq_retry_at:
+        raise rate_limit_response()
     # A canceled voice turn closes its HTTP request. Cancel its RAG coroutine too.
     task = asyncio.create_task(ask_question(body.question, body.session_id))
     try:
@@ -75,7 +101,13 @@ async def chat(body: ChatRequest, request: Request):
             await asyncio.wait({task}, timeout=0.15)
         return task.result()
     except RateLimitError as exc:
-        raise HTTPException(429, "Groq's rate limit was reached. Try again in a moment.") from exc
+        try:
+            delay = float(exc.response.headers.get("retry-after", "0"))
+            if isfinite(delay) and delay > 0:
+                groq_retry_at = max(groq_retry_at, monotonic() + delay)
+        except ValueError:
+            pass
+        raise rate_limit_response() from exc
     except AuthenticationError as exc:
         raise HTTPException(503, "Groq rejected the API key. Check backend/.env.") from exc
     except (APIStatusError, APIConnectionError) as exc:
